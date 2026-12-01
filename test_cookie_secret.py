@@ -149,6 +149,7 @@ class CookieSecretTests(unittest.TestCase):
         with patch.object(app.requests, "get", side_effect=app.requests.ConnectionError(
                 "session=old secret-write-token")), \
              patch.object(app, "StateStore", return_value=self.store), \
+             patch.object(app, "preflight_session", return_value=None), \
              patch.object(app, "attendance_with_recovery", return_value=True):
             with self.assertRaises(RuntimeError) as raised:
                 app.main()

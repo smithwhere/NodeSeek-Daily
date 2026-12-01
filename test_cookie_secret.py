@@ -29,7 +29,7 @@ class CookieSecretTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {
             "NS_COOKIE_WRITE_TOKEN": "secret-write-token",
             "GITHUB_REPOSITORY": "test/repo", "GITHUB_TOKEN": "contents-token",
-            "NS_COOKIE": "", "NS_COMMENT": "false", "NS_FEED": "false",
+            "NS_COOKIE": "", "NS_COMMENT": "false",
         }, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)

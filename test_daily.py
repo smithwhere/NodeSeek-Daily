@@ -535,6 +535,72 @@ class FreeFeedTests(unittest.TestCase):
                     app.random_free_feed(session, self.store, state, self.TODAY)
                 session.post.assert_not_called()
 
+    def test_balance_is_read_after_waiting_between_feeds(self):
+        session = self.session(ids=[1, 2], maximum=2)
+        original_get = session.get.side_effect
+        original_post = session.post.side_effect
+        balance = {"value": 1000}
+
+        def get(url, **kwargs):
+            response = original_get(url, **kwargs)
+            if url == app.BASE + "/post-2-1":
+                config = app.post_page_config(response.text)
+                config["user"]["coin"] = balance["value"]
+                encoded = base64.b64encode(json.dumps(config).encode()).decode()
+                response.text = f'<script id="temp-script">{encoded}</script>'
+            return response
+
+        def post(url, **kwargs):
+            response = original_post(url, **kwargs)
+            response.json.return_value["coin"] = balance["value"]
+            return response
+
+        def wait(_):
+            balance["value"] = 1001
+
+        session.get.side_effect = get
+        session.post.side_effect = post
+        state = {}
+        with patch.object(app.time, "sleep", side_effect=wait):
+            app.random_free_feed(session, self.store, state, self.TODAY)
+        self.assertEqual(state["fed_post_ids"], [1, 2])
+        self.assertEqual(session.post.call_count, 2)
+
+    def test_missing_response_balance_requires_matching_post_and_balance(self):
+        for liked, balance in [(True, 1000), (False, 1000), (True, 999)]:
+            with self.subTest(liked=liked, balance=balance):
+                session = self.session(ids=[1], maximum=1)
+                original_get = session.get.side_effect
+                original_post = session.post.side_effect
+
+                def get(url, **kwargs):
+                    response = original_get(url, **kwargs)
+                    if url == app.BASE + "/post-1-1" and session.post.call_count:
+                        config = app.post_page_config(response.text)
+                        config["postData"]["comments"][0]["liked"] = liked
+                        config["user"]["coin"] = balance
+                        encoded = base64.b64encode(json.dumps(config).encode()).decode()
+                        response.text = f'<script id="temp-script">{encoded}</script>'
+                    return response
+
+                def post(url, **kwargs):
+                    response = original_post(url, **kwargs)
+                    del response.json.return_value["coin"]
+                    return response
+
+                session.get.side_effect = get
+                session.post.side_effect = post
+                state = {}
+                if liked and balance == 1000:
+                    app.random_free_feed(session, self.store, state, self.TODAY)
+                    self.assertEqual(state["fed_post_ids"], [1])
+                    self.assertNotIn("feed_pending_date", state)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        app.random_free_feed(session, self.store, state, self.TODAY)
+                    self.assertEqual(state["feed_pending_date"], self.TODAY)
+                self.assertEqual(session.post.call_count, 1)
+
     def test_invalid_quota_is_rejected_before_post(self):
         session = self.session(maximum="2")
         with self.assertRaisesRegex(RuntimeError, "格式异常"):

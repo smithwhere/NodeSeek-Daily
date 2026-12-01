@@ -371,8 +371,12 @@ def random_free_feed(session, store, state, today):
             seen.add(int(match.group(1)))
             urls.append((int(match.group(1)), BASE + "/post-" + match.group(1) + "-1"))
     random.shuffle(urls)
-    sent_in_run = 0
+    wait_before_next_page = False
     for post_id, url in urls:
+        # Read the next balance after the interval rather than before it.
+        if wait_before_next_page:
+            time.sleep(COMMENT_INTERVAL_SECONDS)
+            wait_before_next_page = False
         response = session.get(url, timeout=30)
         if response.status_code != 200:
             continue
@@ -398,8 +402,6 @@ def random_free_feed(session, store, state, today):
             continue
         if not 0 <= age < 7 * 24 * 60 * 60:
             continue
-        if sent_in_run:
-            time.sleep(COMMENT_INTERVAL_SECONDS)
         state["feed_pending_date"] = today
         state["feed_pending_post_id"] = post_id
         store.save(state)
@@ -430,13 +432,38 @@ def random_free_feed(session, store, state, today):
             raise RuntimeError("免费投喂被拒绝，HTTP " + str(response.status_code))
         if response.status_code != 200:
             raise RuntimeError("投喂响应状态异常，已停止避免重复发送")
-        if type(result.get("coin")) is not int or result["coin"] != user["coin"]:
-            raise RuntimeError("投喂后余额无法确认或发生变化，已停止后续投喂")
+        balance_after = result.get("coin")
+        if type(balance_after) is not int:
+            # Trust the page balance only if it reflects this exact like.
+            verification = session.get(url, timeout=30)
+            if verification.status_code != 200:
+                raise RuntimeError("投喂后余额无法确认，已停止后续投喂")
+            try:
+                verified = post_page_config(verification.text)
+            except RuntimeError:
+                raise RuntimeError("投喂后余额无法确认，已停止后续投喂") from None
+            verified_post = verified["postData"]
+            comments = verified_post.get("comments")
+            verified_root = None
+            if isinstance(comments, list):
+                verified_root = next((item for item in comments
+                                      if isinstance(item, dict) and item.get("floorIndex") == 0), None)
+            verified_user = verified.get("user")
+            if (verified_post.get("postId") != post_id or not verified_root or
+                    verified_root.get("commentId") != root["commentId"] or
+                    verified_root.get("liked") is not True or
+                    not isinstance(verified_user, dict) or
+                    type(verified_user.get("coin")) is not int):
+                raise RuntimeError("投喂后余额无法确认，已停止后续投喂")
+            balance_after = verified_user["coin"]
+        if balance_after != user["coin"]:
+            direction = "增加" if balance_after > user["coin"] else "减少"
+            raise RuntimeError("投喂后余额" + direction + "，已停止后续投喂")
         after_maximum, after_used = free_like_progress(session)
         if after_maximum != maximum or after_used != used + 1:
             raise RuntimeError("投喂已提交但免费额度变化无法确认，已停止避免重复发送")
         completed.append(post_id)
-        sent_in_run += 1
+        wait_before_next_page = True
         clear_feed_pending(state)
         state["cookies"] = dump_cookies(session)
         store.save(state)

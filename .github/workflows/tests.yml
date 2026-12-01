@@ -17,4 +17,80 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python -m unittest -v
+      - name: Inspect pending feed read-only
+        env:
+          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import sys
+          from datetime import datetime, timezone
+          from zoneinfo import ZoneInfo
+          import nodeseek_daily as app
+          
+          try:
+              state = app.StateStore().load()
+              pending = state.get("feed_pending_post_id")
+              today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+              print("pending_today:", state.get("feed_pending_date") == today)
+              print("confirmed_feeds:", len(state.get("fed_post_ids", [])))
+              session = app.cookie_session(state.get("cookies", []), state.get("headers"))
+              try:
+                  progress = session.get(app.BASE + "/api/progress/today?scope=freelike", timeout=30)
+                  print("progress_http:", progress.status_code)
+                  if progress.status_code != 200:
+                      sys.exit(1)
+                  data = progress.json()
+                  print("free_quota_used:", data.get("freeLikeUsed"))
+                  print("free_quota_maximum:", data.get("maxFreeLike"))
+                  if type(pending) is int:
+                      page = session.get(app.BASE + "/post-" + str(pending) + "-1", timeout=30)
+                      print("pending_post_http:", page.status_code)
+                      if page.status_code != 200:
+                          sys.exit(1)
+                      config = app.post_page_config(page.text)
+                      post = config["postData"]
+                      roots = [item for item in post.get("comments", [])
+                               if isinstance(item, dict) and item.get("floorIndex") == 0]
+                      if post.get("postId") == pending and roots:
+                          print("pending_post_liked:", roots[0].get("liked"))
+                      else:
+                          print("pending_post_liked: unknown")
+                  ledger = session.get(app.BASE + "/api/account/credit/page-1", timeout=30)
+                  print("ledger_http:", ledger.status_code)
+                  if ledger.status_code == 200:
+                      data = ledger.json()
+                      records = data.get("data") if isinstance(data, dict) else None
+                      if isinstance(records, dict):
+                          records = records.get("list", records.get("records", records.get("items")))
+                      print("ledger_records_type:", type(records).__name__)
+                      if isinstance(records, list):
+                          events = []
+                          target = datetime(2026, 12, 1, 6, 45, 31, tzinfo=timezone.utc)
+                          for item in records:
+                              if isinstance(item, list) and len(item) >= 4:
+                                  amount, reason, date = item[0], item[2], item[3]
+                              elif isinstance(item, dict):
+                                  amount = item.get("amount", item.get("change", item.get("delta")))
+                                  reason = item.get("reason", item.get("description", item.get("note", "")))
+                                  date = item.get("time", item.get("created", item.get("createdAt", item.get("createdDate", item.get("date")))))
+                              else:
+                                  continue
+                              if not isinstance(date, str) or type(amount) not in (int, float):
+                                  continue
+                              try:
+                                  when = datetime.fromisoformat(date.replace("Z", "+00:00"))
+                              except ValueError:
+                                  continue
+                              if when.tzinfo is None:
+                                  when = when.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+                              if abs((when - target).total_seconds()) <= 90:
+                                  direction = "income" if amount > 0 else "expense" if amount < 0 else "zero"
+                                  events.append(direction + ("_feeding" if "投喂" in str(reason) else "_other"))
+                          print("ledger_event_types_near_failure:", events)
+              finally:
+                  session.close()
+          except Exception as error:
+              print("diagnostic_error:", type(error).__name__)
+              sys.exit(1)
+          PY

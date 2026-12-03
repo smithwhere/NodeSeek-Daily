@@ -1,12 +1,9 @@
 name: NodeSeek 自动签到和随机评论
-run-name: ${{ github.event_name == 'schedule' && github.event.schedule == '0 15 * * *' && 'NodeSeek 15:00 补跑检查' || 'NodeSeek 自动签到和随机评论' }}
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '5 0 * * *' # 北京时间每天 00:05
-      timezone: Asia/Shanghai
-    - cron: '0 15 * * *' # 北京时间每天 15:00 检查是否补跑
+    - cron: '1 0 * * *' # 北京时间每天 00:01
       timezone: Asia/Shanghai
 
 permissions:
@@ -18,30 +15,7 @@ concurrency:
   queue: max
 
 jobs:
-  check-backup:
-    if: github.event_name == 'schedule' && github.event.schedule == '0 15 * * *'
-    permissions:
-      contents: read
-      actions: read
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      should_run: ${{ steps.check.outputs.should_run }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check today's primary scheduled run
-        id: check
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 schedule_guard.py
-
   daily:
-    needs: check-backup
-    if: >-
-      ${{ !cancelled() &&
-          (github.event_name == 'workflow_dispatch' ||
-           (github.event_name == 'schedule' && github.event.schedule == '5 0 * * *') ||
-           (needs.check-backup.result == 'success' && needs.check-backup.outputs.should_run == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

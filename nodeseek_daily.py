@@ -239,6 +239,24 @@ def preflight_session(session):
     return True
 
 
+def preflight_with_recovery(session):
+    """Retry only the read-only preflight, without solving or bypassing challenges."""
+    delays = (20, 40)
+    for attempt in range(len(delays) + 1):
+        try:
+            return preflight_session(session)
+        except CloudflareChallengeError:
+            if attempt == len(delays):
+                raise CloudflareChallengeError(
+                    "会话预检连续 3 次被 Cloudflare 拦截；本次任务未完成，"
+                    "不能判定 Cookie 失效；未触发付费登录或评论。"
+                    "请在 NodeSeek 官方网站手动验证并检查站点允许的访问方式"
+                ) from None
+            delay = delays[attempt]
+            print(f"会话预检被 Cloudflare 拦截，{delay} 秒后重新检查（最多 3 次请求）")
+            time.sleep(delay)
+
+
 def attendance(session):
     reward_random = str(env_bool("NS_RANDOM", False)).lower()
     response = session.post(BASE + "/api/attendance?random=" + reward_random,
@@ -463,7 +481,7 @@ def main():
             print("已到十天轮换周期，准备刷新会话")
             valid = False
         elif state.get("cookies"):
-            preflight_session(session)
+            preflight_with_recovery(session)
             valid = attendance_with_recovery(session)
         else:
             valid = False

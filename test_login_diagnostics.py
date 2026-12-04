@@ -42,6 +42,40 @@ class CookiePreflightTests(unittest.TestCase):
             daily.preflight_session(session)
 
 
+    @patch.object(daily.time, "sleep")
+    def test_preflight_recovery_after_temporary_challenge(self, sleep):
+        session = Mock()
+        challenge = Mock(status_code=403, headers={"cf-mitigated": "challenge"},
+                         text="Just a moment")
+        session.get.side_effect = [challenge, Mock(status_code=200)]
+        self.assertTrue(daily.preflight_with_recovery(session))
+        self.assertEqual(session.get.call_count, 2)
+        sleep.assert_called_once_with(20)
+        session.post.assert_not_called()
+
+    @patch.object(daily.time, "sleep")
+    def test_persistent_preflight_challenge_stops_without_post(self, sleep):
+        session = Mock()
+        session.get.return_value = Mock(status_code=403,
+                                        headers={"cf-mitigated": "challenge"},
+                                        text="Just a moment")
+        with self.assertRaisesRegex(daily.CloudflareChallengeError, "连续 3 次"):
+            daily.preflight_with_recovery(session)
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [20, 40])
+        session.post.assert_not_called()
+
+    @patch.object(daily.time, "sleep")
+    def test_preflight_recovery_does_not_retry_unknown_forbidden(self, sleep):
+        session = Mock()
+        session.get.return_value = Mock(status_code=403, headers={}, text="Forbidden")
+        with self.assertRaisesRegex(RuntimeError, "不能判定 Cookie 失效"):
+            daily.preflight_with_recovery(session)
+        session.get.assert_called_once()
+        sleep.assert_not_called()
+        session.post.assert_not_called()
+
+
 class LoginDiagnosticsTests(unittest.TestCase):
     def _login_response(self, payload):
         session = Mock()

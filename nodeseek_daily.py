@@ -25,6 +25,7 @@ import secrets
 BASE = "https://www.nodeseek.com"
 LOGIN_URL = BASE + "/signIn.html"
 SITEKEY = "0x4AAAAAAAaNy7leGjewpVyR"
+PASSWORD_REFRESH_DAYS = 3
 COMMENT_TARGET = 3
 COMMENT_INTERVAL_RANGE = (10, 15)
 DEFAULT_COMMENTS = [
@@ -447,7 +448,7 @@ def password_refresh_due(state, today):
         days = (date.fromisoformat(today) - date.fromisoformat(last)).days
     except (ValueError, TypeError):
         return True
-    return days < 0 or days >= 10
+    return days < 0 or days >= PASSWORD_REFRESH_DAYS
 
 
 def main():
@@ -478,7 +479,7 @@ def main():
         if due and not seed_changed and (
             state.get("last_password_login_date") or not state.get("cookies")
         ):
-            print("已到十天轮换周期，准备刷新会话")
+            print(f"已到 {PASSWORD_REFRESH_DAYS} 天轮换周期，准备刷新会话")
             valid = False
         elif state.get("cookies"):
             preflight_with_recovery(session)

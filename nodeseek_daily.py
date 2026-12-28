@@ -25,7 +25,7 @@ import secrets
 BASE = "https://www.nodeseek.com"
 LOGIN_URL = BASE + "/signIn.html"
 SITEKEY = "0x4AAAAAAAaNy7leGjewpVyR"
-PASSWORD_REFRESH_DAYS = 5
+PASSWORD_REFRESH_DAYS = 3
 COMMENT_TARGET = 3
 COMMENT_INTERVAL_RANGE = (10, 15)
 DEFAULT_COMMENTS = [
@@ -33,7 +33,7 @@ DEFAULT_COMMENTS = [
     "支持一下，祝交易顺利。",
     "帮顶，祝早日找到合适的买家或卖家。",
     "顶起来，让更多人看到。",
-    "正好有这个需求，收藏备用。",
+    "顶一下，求鸡腿。",
 ]
 
 

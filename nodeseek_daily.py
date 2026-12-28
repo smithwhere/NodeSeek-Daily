@@ -325,6 +325,34 @@ def attendance_with_recovery(session):
             time.sleep(delay)
 
 
+def is_cloudflare_challenge(response):
+    """Return whether a response is a Cloudflare interstitial challenge."""
+    headers = response.headers or {}
+    body = (response.text or "").lower()
+    return (str(headers.get("cf-mitigated", "")).lower() == "challenge"
+            or any(marker in body for marker in (
+                "cf-chl-", "/cdn-cgi/challenge-platform/", "just a moment")))
+
+
+def trade_listing_with_recovery(session):
+    """Read the trade listing without treating a Cloudflare page as empty."""
+    delays = (20, 40)
+    for attempt in range(len(delays) + 1):
+        response = session.get(BASE + "/categories/trade", timeout=30)
+        if response.status_code == 200:
+            return response
+        if response.status_code == 403 and is_cloudflare_challenge(response):
+            if attempt == len(delays):
+                raise CloudflareChallengeError(
+                    "交易区页面连续 3 次被 Cloudflare 拦截；未发送评论。"
+                    "请更新包含有效 cf_clearance 的 NS_COOKIE，或改用可访问 NodeSeek 的 Runner"
+                ) from None
+            delay = delays[attempt]
+            print(f"交易区页面被 Cloudflare 拦截，{delay} 秒后重试（最多 3 次请求）；未发送评论")
+            time.sleep(delay)
+            continue
+        raise RuntimeError("交易区列表读取失败，HTTP " + str(response.status_code))
+
 def random_comment(session, store, state, today):
     if state.get("comment_pending_date") == today:
         raise RuntimeError("今天已有评论提交待确认，为避免重复发送已停止")
@@ -351,9 +379,7 @@ def random_comment(session, store, state, today):
             store.save(state)
         print("今天已确认评论 3/3 个交易区帖子，跳过重复发送")
         return True
-    response = session.get(BASE + "/categories/trade", timeout=30)
-    if response.status_code != 200:
-        raise RuntimeError("交易区列表读取失败，HTTP " + str(response.status_code))
+    response = trade_listing_with_recovery(session)
     soup = BeautifulSoup(response.text, "html.parser")
     urls = []
     seen = set(completed)

@@ -258,6 +258,28 @@ class TradeCommentsTests(unittest.TestCase):
         session.post.side_effect = post
         return session
 
+    def test_trade_listing_retries_cloudflare_challenge(self):
+        challenge = Mock(status_code=403, headers={"cf-mitigated": "challenge"},
+                         text="Just a moment")
+        success = Mock(status_code=200, text="listing")
+        session = Mock()
+        session.get.side_effect = [challenge, success]
+        with patch.object(app.time, "sleep") as sleep:
+            response = app.trade_listing_with_recovery(session)
+        self.assertIs(response, success)
+        self.assertEqual(session.get.call_count, 2)
+        sleep.assert_called_once_with(20)
+
+    def test_trade_listing_stops_after_persistent_cloudflare_challenge(self):
+        challenge = Mock(status_code=403, headers={"cf-mitigated": "challenge"},
+                         text="Just a moment")
+        session = Mock()
+        session.get.return_value = challenge
+        with patch.object(app.time, "sleep") as sleep:
+            with self.assertRaisesRegex(app.CloudflareChallengeError, "交易区页面连续 3 次"):
+                app.trade_listing_with_recovery(session)
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [20, 40])
     def test_daily_run_resumes_comments_and_ignores_legacy_feeding(self):
         today = app.datetime.now(app.ZoneInfo("Asia/Shanghai")).date().isoformat()
         self.store.sha = "existing"

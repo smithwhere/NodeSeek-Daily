@@ -39,7 +39,7 @@ class ScheduleGuardTests(unittest.TestCase):
             with self.subTest(status=status, conclusion=conclusion):
                 primary = {
                     "id": 21,
-                    "display_title": "NodeSeek 自动签到和随机评论",
+                    "display_title": "NodeSeek 自动签到",
                     "created_at": "2026-12-02T07:30:00Z",
                     "status": status,
                     "conclusion": conclusion,

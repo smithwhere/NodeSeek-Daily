@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""NodeSeek daily attendance and three random trade comments.
+"""NodeSeek daily attendance.
 Copyright (c) 2024 Hosea. Licensed under the MIT License.
 """
 import base64
@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet
 from nacl.public import PublicKey, SealedBox
 import os
-import random
 import re
 import sys
 import time
@@ -18,24 +17,11 @@ import uuid
 
 import requests
 from curl_cffi import requests as browser_requests
-from bs4 import BeautifulSoup
-from urllib.parse import urljoin
-import secrets
 
 BASE = "https://www.nodeseek.com"
 LOGIN_URL = BASE + "/signIn.html"
 SITEKEY = "0x4AAAAAAAaNy7leGjewpVyR"
 PASSWORD_REFRESH_DAYS = 5
-COMMENT_TARGET = 3
-COMMENT_INTERVAL_RANGE = (10, 15)
-DEFAULT_COMMENTS = [
-    "帮顶一下，祝早日成交。",
-    "支持一下，祝交易顺利。",
-    "帮顶，祝早日找到合适的买家或卖家。",
-    "顶起来，让更多人看到。",
-    "顶一下，求鸡腿。",
-]
-
 
 
 class LoginVerificationRequired(RuntimeError):
@@ -250,7 +236,7 @@ def preflight_with_recovery(session):
             if attempt == len(delays):
                 raise CloudflareChallengeError(
                     "会话预检连续 3 次被 Cloudflare 拦截；本次任务未完成，"
-                    "不能判定 Cookie 失效；未触发付费登录或评论。"
+                    "不能判定 Cookie 失效；未触发付费登录。"
                     "请在 NodeSeek 官方网站手动验证并检查站点允许的访问方式"
                 ) from None
             delay = delays[attempt]
@@ -309,7 +295,7 @@ def attendance(session):
 
 def attendance_with_recovery(session):
     # A confirmed challenge is rejected before attendance is processed.
-    # Reuse the session; never retry login, comments or ambiguous errors.
+    # Reuse the session; never retry login or ambiguous errors.
     delays = (20, 40)
     for attempt in range(len(delays) + 1):
         try:
@@ -317,152 +303,12 @@ def attendance_with_recovery(session):
         except CloudflareChallengeError:
             if attempt == len(delays):
                 raise CloudflareChallengeError(
-                    "签到连续 3 次被 Cloudflare 拦截；已停止，未触发付费登录，"
-                    "评论未执行。GitHub 托管 Runner 的访问仍被站点拒绝，"
+                    "签到连续 3 次被 Cloudflare 拦截；已停止，未触发付费登录。"
+                    "GitHub 托管 Runner 的访问仍被站点拒绝，"
                     "本次任务未完成") from None
             delay = delays[attempt]
             print(f"签到被 Cloudflare 拦截，{delay} 秒后重试签到（最多 3 次请求）；未触发付费登录")
             time.sleep(delay)
-
-
-def is_cloudflare_challenge(response):
-    """Return whether a response is a Cloudflare interstitial challenge."""
-    headers = response.headers or {}
-    body = (response.text or "").lower()
-    return (str(headers.get("cf-mitigated", "")).lower() == "challenge"
-            or any(marker in body for marker in (
-                "cf-chl-", "/cdn-cgi/challenge-platform/", "just a moment")))
-
-
-def trade_listing_with_recovery(session):
-    """Read the trade listing without treating a Cloudflare page as empty."""
-    delays = (20, 40)
-    for attempt in range(len(delays) + 1):
-        response = session.get(BASE + "/categories/trade", timeout=30)
-        if response.status_code == 200:
-            return response
-        if response.status_code == 403 and is_cloudflare_challenge(response):
-            if attempt == len(delays):
-                raise CloudflareChallengeError(
-                    "交易区页面连续 3 次被 Cloudflare 拦截；未发送评论。"
-                    "请更新包含有效 cf_clearance 的 NS_COOKIE，或改用可访问 NodeSeek 的 Runner"
-                ) from None
-            delay = delays[attempt]
-            print(f"交易区页面被 Cloudflare 拦截，{delay} 秒后重试（最多 3 次请求）；未发送评论")
-            time.sleep(delay)
-            continue
-        raise RuntimeError("交易区列表读取失败，HTTP " + str(response.status_code))
-
-def random_comment(session, store, state, today):
-    if state.get("comment_pending_date") == today:
-        raise RuntimeError("今天已有评论提交待确认，为避免重复发送已停止")
-    raw = os.getenv("NS_COMMENT_TEXTS", "")
-    texts = json.loads(raw) if raw else DEFAULT_COMMENTS
-    if not isinstance(texts, list) or not texts or any(
-            not isinstance(x, str) or not x.strip() for x in texts):
-        raise RuntimeError("NS_COMMENT_TEXTS 必须是非空字符串的 JSON 数组")
-    if state.get("comment_progress_date") != today:
-        # The original one-post task saved only its completion date.
-        legacy_count = 1 if state.get("comment_date") == today else 0
-        state["comment_progress_date"] = today
-        state["commented_post_ids"] = []
-        state["comment_legacy_count"] = legacy_count
-        state.pop("comment_date", None)
-        if legacy_count:
-            print("旧版今天已完成 1 条交易区评论，继续补足至 3 条")
-            store.save(state)
-    completed = state["commented_post_ids"]
-    legacy_count = state.get("comment_legacy_count", 0)
-    if len(completed) + legacy_count >= COMMENT_TARGET:
-        if state.get("comment_date") != today:
-            state["comment_date"] = today
-            store.save(state)
-        print("今天已确认评论 3/3 个交易区帖子，跳过重复发送")
-        return True
-    response = trade_listing_with_recovery(session)
-    soup = BeautifulSoup(response.text, "html.parser")
-    urls = []
-    seen = set(completed)
-    for post in soup.select(".post-list-item"):
-        if post.select_one(".pined, .pinned") or "只读" in post.get_text():
-            continue
-        link = post.select_one(".post-title a")
-        if not link or any(word in link.get_text() for word in ["已出", "已收", "不出了", "没有了"]):
-            continue
-        url = urljoin(BASE, link.get("href", ""))
-        if re.fullmatch(re.escape(BASE) + r"/post-\d+-\d+", url):
-            post_id = int(re.search(r"/post-(\d+)-", url).group(1))
-            if post_id in seen:
-                continue
-            seen.add(post_id)
-            urls.append(url)
-    random.shuffle(urls)
-    username = os.environ.get("NS_USERNAME", "")
-    sent_in_run = 0
-    for url in urls:
-        response = session.get(url, timeout=30)
-        if response.status_code != 200:
-            continue
-        soup = BeautifulSoup(response.text, "html.parser")
-        if not soup.select_one("#editor"):
-            continue
-        if username and any(a.get_text(strip=True) == username for a in
-                            soup.select(".content-item .author-name")):
-            continue
-        # Use the same endpoint and fields as NodeSeek's own comment editor.
-        post_id = int(re.search(r"/post-(\d+)-", url).group(1))
-        comment = random.choice(texts)
-        if sent_in_run:
-            time.sleep(random.uniform(*COMMENT_INTERVAL_RANGE))
-        state["comment_pending_date"] = today
-        state["comment_pending_post_id"] = post_id
-        store.save(state)
-        response = session.post(BASE + "/api/content/new-comment",
-            json={"content": comment, "mode": "new-comment", "postId": post_id},
-            headers={"Origin": BASE, "Referer": url, "csrf-token": secrets.token_urlsafe(12)},
-            timeout=30)
-        try:
-            data = response.json()
-        except ValueError:
-            raise RuntimeError("评论响应无法确认，已停止避免重复发送")
-        if not data.get("success"):
-            state.pop("comment_pending_date", None)
-            state.pop("comment_pending_post_id", None)
-            store.save(state)
-            raise RuntimeError("评论提交失败，HTTP " + str(response.status_code))
-        redirect = urljoin(BASE, str(data.get("redirect", "")))
-        if not re.fullmatch(re.escape(BASE) + rf"/post-{post_id}-\d+", redirect):
-            raise RuntimeError("评论已提交，但返回地址异常，已停止避免重复发送")
-        # Verify the published author and text before marking the day complete.
-        confirmed = False
-        for _ in range(3):
-            response = session.get(redirect, timeout=30)
-            if response.status_code == 200:
-                soup = BeautifulSoup(response.text, "html.parser")
-                for item in soup.select(".content-item"):
-                    author = item.select_one(".author-name")
-                    body = item.select_one("article")
-                    if author and body and author.get_text(strip=True) == username and body.get_text(strip=True) == comment:
-                        print("随机评论已确认：" + redirect + str(data.get("redirectHash", "")) + " 内容：" + comment)
-                        confirmed = True
-                        break
-            if confirmed:
-                break
-            time.sleep(2)
-        if not confirmed:
-            raise RuntimeError("评论已提交但未能确认，已停止避免重复发送")
-        completed.append(post_id)
-        sent_in_run += 1
-        state.pop("comment_pending_date", None)
-        state.pop("comment_pending_post_id", None)
-        if len(completed) + legacy_count >= COMMENT_TARGET:
-            state["comment_date"] = today
-        state["cookies"] = dump_cookies(session)
-        store.save(state)
-        print(f"今天已确认评论 {len(completed) + legacy_count}/{COMMENT_TARGET} 个交易区帖子")
-        if len(completed) + legacy_count >= COMMENT_TARGET:
-            return True
-    raise RuntimeError(f"交易区可评论帖子不足，今天已完成 {len(completed) + legacy_count}/{COMMENT_TARGET}；补跑将继续剩余额度")
 
 
 def password_refresh_due(state, today):
@@ -543,12 +389,7 @@ def main():
         elif not store.sha or seed_changed:
             store.save(state)
         sync_cookie_secret(session, store, state)
-        today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
-        if env_bool("NS_COMMENT", True):
-            if state.get("comment_pending_date") == today:
-                raise RuntimeError("今天已有评论提交待确认，为避免重复发送已停止")
-            random_comment(session, store, state, today)
-        print("每日任务完成")
+        print("每日签到完成")
     finally:
         session.close()
 
